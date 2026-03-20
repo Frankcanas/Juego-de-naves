@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Space Impact: Particle Edition</title>
+    <style>
+        body { background: #050505; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; color: #0f0; font-family: 'Courier New', monospace; overflow: hidden; }
+        canvas { border: 2px solid #0f0; background: #000; box-shadow: 0 0 30px rgba(0,255,0,0.15); }
+        .ui { position: absolute; top: 20px; width: 580px; display: flex; justify-content: space-between; font-weight: bold; text-shadow: 1px 1px #000; pointer-events: none; }
+        #highScores { position: absolute; background: rgba(0,0,0,0.95); border: 2px solid #0f0; padding: 30px; display: none; text-align: center; z-index: 10; box-shadow: 0 0 50px #000; }
+        .score-item { margin: 8px 0; font-size: 20px; color: #fff; }
+        button { background: #0f0; border: none; padding: 12px 25px; cursor: pointer; font-family: inherit; font-weight: bold; margin-top: 20px; transition: 0.3s; }
+        button:hover { background: #fff; color: #000; }
+    </style>
+</head>
+<body>
+    <div class="ui">
+        <div id="scoreDisplay">PUNTOS: 0</div>
+        <div id="powerDisplay" style="color: #ff0;"></div>
+        <div id="levelDisplay">NIVEL: 1</div>
+    </div>
+
+    <canvas id="gameCanvas" width="600" height="400"></canvas>
+
+    <div id="highScores">
+        <h2 style="color: #0f0;">TOP 5 PILOTOS</h2>
+        <div id="scoresList"></div>
+        <button onclick="location.reload()">REINTENTAR</button>
+    </div>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const scoresDiv = document.getElementById('highScores');
+        const scoresList = document.getElementById('scoresList');
+
+        let score = 0, level = 1, gameOver = false, bossActive = false;
+        let powerTimer = 0, hasTripleShot = false, hasShield = false;
+
+        const player = { x: 50, y: 180, w: 30, h: 15, speed: 6 };
+        const bullets = [], enemies = [], powers = [], particles = [];
+        const keys = {};
+
+        const boss = { x: 700, y: 150, w: 80, h: 100, hp: 50, maxHp: 50, speed: 2.5, dir: 1 };
+
+        window.addEventListener('keydown', e => keys[e.code] = true);
+        window.addEventListener('keyup', e => keys[e.code] = false);
+
+        // --- SISTEMA DE PARTÍCULAS ---
+        function createExplosion(x, y, color, count = 8) {
+            for (let i = 0; i < count; i++) {
+                particles.push({
+                    x, y,
+                    vx: (Math.random() - 0.5) * 6,
+                    vy: (Math.random() - 0.5) * 6,
+                    life: 1.0, // Opacidad/Vida
+                    color: color
+                });
+            }
+        }
+
+        function updateParticles() {
+            for (let i = particles.length - 1; i >= 0; i--) {
+                let p = particles[i];
+                p.x += p.vx;
+                p.y += p.vy;
+                p.life -= 0.02;
+                if (p.life <= 0) particles.splice(i, 1);
+            }
+        }
+
+        function saveScore(finalScore) {
+            let highScores = JSON.parse(localStorage.getItem('spaceImpactScores')) || [];
+            highScores.push(finalScore);
+            highScores.sort((a, b) => b - a);
+            highScores = highScores.slice(0, 5);
+            localStorage.setItem('spaceImpactScores', JSON.stringify(highScores));
+            displayScores(highScores);
+        }
+
+        function displayScores(scores) {
+            scoresList.innerHTML = scores.map((s, i) => `<div class="score-item">${i+1}. ${s} PTS</div>`).join('');
+            scoresDiv.style.display = 'block';
+        }
+
+        function spawnPowerUp(x, y) {
+            if (Math.random() < 0.15) {
+                const type = Math.random() > 0.5 ? 'triple' : 'shield';
+                powers.push({ x, y, w: 20, h: 20, type });
+            }
+        }
+
+        function update() {
+            if (gameOver) return;
+
+            // Movimiento Nave
+            if (keys['ArrowUp'] && player.y > 0) player.y -= player.speed;
+            if (keys['ArrowDown'] && player.y < canvas.height - player.h) player.y += player.speed;
+            if (keys['ArrowLeft'] && player.x > 0) player.x -= player.speed;
+            if (keys['ArrowRight'] && player.x < canvas.width/2) player.x += player.speed;
+
+            // Disparar
+            if (keys['Space'] && (bullets.length === 0 || bullets[bullets.length-1].x > player.x + 40)) {
+                const bY = player.y + player.h/2;
+                if (hasTripleShot) {
+                    bullets.push({ x: player.x+player.w, y: bY, w: 10, h: 3, vy: -2 });
+                    bullets.push({ x: player.x+player.w, y: bY, w: 10, h: 3, vy: 0 });
+                    bullets.push({ x: player.x+player.w, y: bY, w: 10, h: 3, vy: 2 });
+                } else {
+                    bullets.push({ x: player.x+player.w, y: bY, w: 10, h: 3, vy: 0 });
+                }
+            }
+
+            // Temporizador Power-ups
+            if (powerTimer > 0) {
+                powerTimer--;
+                document.getElementById('powerDisplay').innerText = `MODO ASALTO: ${Math.ceil(powerTimer/60)}s`;
+            } else { hasTripleShot = false; document.getElementById('powerDisplay').innerText = ""; }
+
+            // Colisión Power-ups
+            powers.forEach((p, i) => {
+                p.x -= 2;
+                if (player.x < p.x + p.w && player.x + player.w > p.x && player.y < p.y + p.h && player.y + player.h > p.y) {
+                    if (p.type === 'triple') { hasTripleShot = true; powerTimer = 400; }
+                    if (p.type === 'shield') { hasShield = true; }
+                    createExplosion(p.x, p.y, '#fff', 15);
+                    powers.splice(i, 1);
+                }
+            });
+
+            // Balas
+            bullets.forEach((b, i) => {
+                b.x += 12; b.y += b.vy || 0;
+                if (b.x > canvas.width) bullets.splice(i, 1);
+            });
+
+            // Dificultad y Enemigos
+            level = Math.floor(score / 300) + 1;
+            if (!bossActive && Math.random() < 0.02 + (level * 0.005)) {
+                enemies.push({ x: canvas.width, y: Math.random()*(canvas.height-25), w: 25, h: 20, speed: 3 + level });
+            }
+
+            // El Jefe aparece cada 1500 puntos
+            if (score > 0 && score % 1500 === 0 && !bossActive) { 
+                bossActive = true; 
+                boss.hp = 50 + (level*15); 
+                boss.maxHp = boss.hp; 
+                boss.x = 650; 
+            }
+
+            enemies.forEach((en, i) => {
+                en.x -= en.speed;
+                // Jugador vs Enemigo
+                if (player.x < en.x + en.w && player.x + player.w > en.x && player.y < en.y + en.h && player.y + player.h > en.y) {
+                    if (hasShield) { 
+                        hasShield = false; 
+                        createExplosion(en.x, en.y, '#0cf', 20);
+                        enemies.splice(i, 1); 
+                    } else { 
+                        createExplosion(player.x, player.y, '#0f0', 30);
+                        gameOver = true; saveScore(score); 
+                    }
+                }
+                // Bala vs Enemigo
+                bullets.forEach((b, bi) => {
+                    if (b.x < en.x+en.w && b.x+b.w > en.x && b.y < en.y+en.h && b.y+b.h > en.y) {
+                        createExplosion(en.x, en.y, '#f00');
+                        spawnPowerUp(en.x, en.y);
+                        enemies.splice(i, 1); bullets.splice(bi, 1); score += 25;
+                    }
+                });
+            });
+
+            if (bossActive) {
+                if (boss.x > 480) boss.x -= 1.5;
+                boss.y += boss.speed * boss.dir;
+                if (boss.y <= 0 || boss.y >= canvas.height - boss.h) boss.dir *= -1;
+                
+                bullets.forEach((b, bi) => {
+                    if (b.x < boss.x+boss.w && b.x+b.w > boss.x && b.y < boss.y+boss.h && b.y+b.h > boss.y) {
+                        createExplosion(b.x, b.y, '#f0f', 3);
+                        boss.hp--; bullets.splice(bi, 1);
+                        if (boss.hp <= 0) { 
+                            createExplosion(boss.x + 40, boss.y + 50, '#f0f', 50);
+                            bossActive = false; score += 1000; 
+                        }
+                    }
+                });
+            }
+
+            updateParticles();
+            document.getElementById('levelDisplay').innerText = `NIVEL: ${level}`;
+            document.getElementById('scoreDisplay').innerText = `PUNTOS: ${score}`;
+        }
+
+        function draw() {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+            // Partículas
+            particles.forEach(p => {
+                ctx.globalAlpha = p.life;
+                ctx.fillStyle = p.color;
+                ctx.fillRect(p.x, p.y, 3, 3);
+            });
+            ctx.globalAlpha = 1.0;
+
+            // Escudo
+            if (hasShield) {
+                ctx.strokeStyle = '#0cf'; ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.arc(player.x+15, player.y+8, 25, Date.now()/100, (Date.now()/100) + 4); ctx.stroke();
+            }
+
+            // Jugador
+            ctx.fillStyle = '#0f0'; ctx.fillRect(player.x, player.y, player.w, player.h);
+            
+            // Balas, Enemigos y Power-ups
+            ctx.fillStyle = hasTripleShot ? '#ff0' : '#fff'; 
+            bullets.forEach(b => ctx.fillRect(b.x, b.y, b.w, b.h));
+            
+            ctx.fillStyle = '#f33'; 
+            enemies.forEach(en => ctx.fillRect(en.x, en.y, en.w, en.h));
+
+            powers.forEach(p => {
+                ctx.fillStyle = p.type === 'triple' ? '#ff0' : '#0cf';
+                ctx.font = '20px Arial';
+                ctx.fillText(p.type === 'triple' ? 'S' : 'H', p.x, p.y + 15);
+            });
+
+            // Jefe
+            if (bossActive) {
+                ctx.fillStyle = '#f0f'; ctx.fillRect(boss.x, boss.y, boss.w, boss.h);
+                ctx.fillStyle = '#222'; ctx.fillRect(boss.x, boss.y - 15, boss.w, 8);
+                ctx.fillStyle = '#f0f'; ctx.fillRect(boss.x, boss.y - 15, (boss.hp / boss.maxHp) * boss.w, 8);
+            }
+
+            if (!gameOver) requestAnimationFrame(() => { update(); draw(); });
+        }
+        draw();
+    </script>
+</body>
+</html>
